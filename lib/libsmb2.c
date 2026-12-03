@@ -6281,6 +6281,9 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
         if (err != 0) {
                 return err;
         }
+#ifdef APA_CLIPBOARD_BRIDGE
+        if (server->fd >= FD_SETSIZE) { close(server->fd); server->fd=-1; return -EMFILE; }
+#endif
         server->session_counter = 0x1234;
         server->listener_ready = 1;
 
@@ -6297,11 +6300,24 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
                 FD_SET(server->fd, &rfds);
                 maxfd = server->fd;
 
+#ifdef APA_CLIPBOARD_BRIDGE
+                /* APA: stop receiving until queued replies drain. Compound
+                 * packets are additionally bounded by the read callback. */
+                size_t apa_queued = 0;
+                for (smb2 = smb2_active_contexts(); smb2; smb2 = smb2->next) {
+                    struct smb2_pdu *p;
+                    for (p = smb2->outqueue; p; p = p->next) apa_queued += p->out.total_size;
+                }
+#endif
                 for (smb2 = smb2_active_contexts(); smb2; smb2 = smb2->next) {
                         if (SMB2_VALID_SOCKET(smb2_get_fd(smb2))) {
                                 events = smb2_which_events(smb2);
                                 if (events) {
+#ifdef APA_CLIPBOARD_BRIDGE
+                                        if ((events & POLLIN) && apa_queued < 2*1024*1024) {
+#else
                                         if (events & POLLIN) {
+#endif
                                                 FD_SET(smb2_get_fd(smb2), &rfds);
                                         }
                                         if (events & POLLOUT) {
@@ -6365,6 +6381,14 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
                                 err = smb2_accept_connection_async(server->fd, 10,
                                                                    server_accept_cb, &smb2);
                                 if (!err && smb2) {
+#ifdef APA_CLIPBOARD_BRIDGE
+                                        int apa_clients = 0;
+                                        struct smb2_context *apa_ctx;
+                                        for (apa_ctx = smb2_active_contexts(); apa_ctx; apa_ctx = apa_ctx->next) apa_clients++;
+                                        if (apa_clients >= 4 || smb2_get_fd(smb2) >= FD_SETSIZE) {
+                                            smb2_destroy_context(smb2); continue;
+                                        }
+#endif
                                         smb2_add_active_context(smb2);
                                         c_data = calloc(1, sizeof(struct connect_data));
                                         if (c_data == NULL) {
@@ -6461,6 +6485,10 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
 
         while (smb2_active_contexts()) {
                 smb2 = smb2_active_contexts();
+#ifdef APA_CLIPBOARD_BRIDGE
+                if (server->handlers && server->handlers->destruction_event)
+                    server->handlers->destruction_event(server,smb2);
+#endif
                 smb2_destroy_context(smb2);
         }
 #ifdef HAVE_LIBKRB5

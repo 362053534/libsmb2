@@ -16,3 +16,11 @@ module SMB2 [system] [extern_c] {
     
     export SMB2
 }
+
+// Additional SwiftPM core module used by APA File Manager.
+module CSMB2 {
+    header "smb2/smb2.h"
+    header "smb2/libsmb2.h"
+    header "smb2/libsmb2-raw.h"
+    export *
+}

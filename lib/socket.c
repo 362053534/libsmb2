@@ -2042,7 +2042,11 @@ smb2_bind_and_listen(const uint16_t port, const int max_connections, int *out_fd
         memset(&serv_addr, 0, sizeof(serv_addr));
         serv_addr.sin_port = htons(port);
         serv_addr.sin_family = AF_INET;
+#ifdef APA_CLIPBOARD_BRIDGE
+        serv_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#else
         serv_addr.sin_addr.s_addr = INADDR_ANY;
+#endif
         socksize = sizeof(serv_addr);
 
         if (bind(fd, (struct sockaddr *)&serv_addr, socksize) != 0
