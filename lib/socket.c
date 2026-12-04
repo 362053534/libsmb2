@@ -1650,6 +1650,21 @@ set_nonblocking(t_socket fd)
 #endif
 }
 
+/* Darwin/BSD writev() on a disconnected stream may raise SIGPIPE. Keep
+ * failures local to the socket, never change the embedding process's signals. */
+static int
+set_socket_nosigpipe(t_socket fd)
+{
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        return setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE,
+                          (const char *)&one, sizeof(one));
+#else
+        (void)fd;
+        return 0;
+#endif
+}
+
 static int
 set_tcp_sockopt(t_socket sockfd, int optname, int value)
 {
@@ -1726,6 +1741,13 @@ connect_async_ai(struct smb2_context *smb2, const struct addrinfo *ai, int *fd_o
         if (!SMB2_VALID_SOCKET(fd)) {
                 smb2_set_error(smb2, "Failed to open smb2 socket. "
                                "Errno:%s(%d).", strerror(errno), errno);
+                return -EIO;
+        }
+
+        if (set_socket_nosigpipe(fd) != 0) {
+                int err = errno;
+                close(fd);
+                smb2_set_error(smb2, "Failed to protect smb2 socket from SIGPIPE: %s", strerror(err));
                 return -EIO;
         }
 
@@ -2023,6 +2045,10 @@ smb2_bind_and_listen(const uint16_t port, const int max_connections, int *out_fd
                 return -EIO;
         }
 
+        if (set_socket_nosigpipe(fd) != 0) {
+                close(fd);
+                return -EIO;
+        }
         set_nonblocking(fd);
         set_tcp_sockopt(fd, TCP_NODELAY, 1);
 
@@ -2107,6 +2133,10 @@ int smb2_accept_connection_async(const int fd, const int to_msec, smb2_accepted_
                 }
 #endif
                 if (SMB2_VALID_SOCKET(clientfd)) {
+                        if (set_socket_nosigpipe(clientfd) != 0) {
+                                close(clientfd);
+                                return -EIO;
+                        }
                         set_nonblocking(clientfd);
                         set_tcp_sockopt(clientfd, TCP_NODELAY, 1);
 #if 0 == CONFIGURE_OPTION_TCP_LINGER
